@@ -1,0 +1,1 @@
+{"description":"xn·橘汁二进制请求中转（Railway / Node 版，逻辑照搬 Cloudflare Worker 版）","engines":{"node":">=18"},"main":"server.js","name":"juzi-relay","private":true,"scripts":{"start":"node server.js"},"version":"1.0.0"}
