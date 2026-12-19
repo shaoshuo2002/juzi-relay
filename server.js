@@ -99,6 +99,37 @@ function logUpstreamOk(kind, target, status) {
   console.log("[juzi-relay] " + kind + " OK " + targetLabel(target) + " upstream=" + status);
 }
 
+// 模块传来的 header 值可能含中文等非 Latin-1 字符，Node fetch 会抛 ByteString 错误。
+// 只对码点 >255 的字符逐个 encodeURIComponent，ASCII/Latin-1 部分（含分隔符）原样保留。
+function sanitizeHeaderValue(value) {
+  if (typeof value !== "string") return value;
+  let out = "";
+  let changed = false;
+  for (const ch of value) {
+    if (ch.codePointAt(0) > 255) {
+      out += encodeURIComponent(ch);
+      changed = true;
+    } else {
+      out += ch;
+    }
+  }
+  return changed ? out : value;
+}
+
+// 逐个处理转发 headers；被编码的只记名字和原长度，不记值
+function sanitizeHeaders(headers, kind) {
+  const out = {};
+  for (const k of Object.keys(headers)) {
+    const v = headers[k];
+    const sv = sanitizeHeaderValue(v);
+    if (sv !== v) {
+      console.log("[juzi-relay] header encoded " + kind + " " + k + " len=" + String(v).length);
+    }
+    out[k] = sv;
+  }
+  return out;
+}
+
 /* 分片代理（GET /seg/）：拉上游分片/密钥并纠正 Content-Type，支持 Range。 */
 async function segProxy(req, res, url) {
   if (url.searchParams.get("t") !== TOKEN) {
@@ -113,8 +144,9 @@ async function segProxy(req, res, url) {
   if (!/^https?:\/\/[^/]+/.test(target)) {
     return sendText(res, 403, "juzi-relay: url not allowed");
   }
-  const headers = { "User-Agent": UA };
-  if (req.headers.range) headers["Range"] = req.headers.range;
+  const rawHeaders = { "User-Agent": UA };
+  if (req.headers.range) rawHeaders["Range"] = req.headers.range;
+  const headers = sanitizeHeaders(rawHeaders, "seg");
 
   let upstream;
   try {
@@ -166,7 +198,7 @@ async function playlistProxy(req, res, url) {
     upstream = await fetch(target, {
       method: "GET",
       redirect: "follow",
-      headers: { "User-Agent": UA },
+      headers: sanitizeHeaders({ "User-Agent": UA }, "pl"),
     });
   } catch (e) {
     logUpstreamFail("pl", target, e);
@@ -252,14 +284,16 @@ async function apiRelay(req, res) {
   }
 
   const method = payload.method === "GET" ? "GET" : "POST";
-  // 转发模块给的 headers；去掉会让 Node fetch 报错/串话的几个
-  const headers = {};
+  // 转发模块给的 headers；去掉会让 Node fetch 报错/串话的几个，
+  // 含中文等非 Latin-1 字符的值逐字编码（见 sanitizeHeaders）
+  const rawHeaders = {};
   const src = payload.headers || {};
   for (const k of Object.keys(src)) {
     const lk = k.toLowerCase();
     if (lk === "host" || lk === "content-length" || lk === "connection") continue;
-    headers[k] = src[k];
+    rawHeaders[k] = src[k];
   }
+  const headers = sanitizeHeaders(rawHeaders, "api");
   const init = { method, headers, redirect: "follow" };
   if (method === "POST" && typeof payload.bodyBase64 === "string" && payload.bodyBase64.length > 0) {
     init.body = Buffer.from(payload.bodyBase64, "base64");
