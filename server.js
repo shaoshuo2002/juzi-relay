@@ -99,31 +99,29 @@ function logUpstreamOk(kind, target, status) {
   console.log("[juzi-relay] " + kind + " OK " + targetLabel(target) + " upstream=" + status);
 }
 
-// 模块传来的 header 值可能含中文等非 Latin-1 字符，Node fetch 会抛 ByteString 错误。
-// 只对码点 >255 的字符逐个 encodeURIComponent，ASCII/Latin-1 部分（含分隔符）原样保留。
+// 模块传来的 header 值可能含中文等非 Latin-1 字符（如 publicParams），Node fetch 会抛 ByteString 错误。
+// 不能 percent 编码：上游按原始值验签名/校验，编码后会回 567。
+// 改法：含非 Latin-1 字符的值整体转成 UTF-8 字节的 Latin-1 映射字符串，
+// ByteString 检查通过，线上发出的就是原始 UTF-8 字节，上游按 UTF-8 解码可还原中文。
+// 纯 ASCII/Latin-1 值不动。
 function sanitizeHeaderValue(value) {
   if (typeof value !== "string") return value;
-  let out = "";
-  let changed = false;
   for (const ch of value) {
     if (ch.codePointAt(0) > 255) {
-      out += encodeURIComponent(ch);
-      changed = true;
-    } else {
-      out += ch;
+      return Buffer.from(value, "utf8").toString("latin1");
     }
   }
-  return changed ? out : value;
+  return value;
 }
 
-// 逐个处理转发 headers；被编码的只记名字和原长度，不记值
+// 逐个处理转发 headers；被转换的只记名字和原长度，不记值
 function sanitizeHeaders(headers, kind) {
   const out = {};
   for (const k of Object.keys(headers)) {
     const v = headers[k];
     const sv = sanitizeHeaderValue(v);
     if (sv !== v) {
-      console.log("[juzi-relay] header encoded " + kind + " " + k + " len=" + String(v).length);
+      console.log("[juzi-relay] header utf8 " + kind + " " + k + " len=" + String(v).length);
     }
     out[k] = sv;
   }
@@ -285,7 +283,7 @@ async function apiRelay(req, res) {
 
   const method = payload.method === "GET" ? "GET" : "POST";
   // 转发模块给的 headers；去掉会让 Node fetch 报错/串话的几个，
-  // 含中文等非 Latin-1 字符的值逐字编码（见 sanitizeHeaders）
+  // 含中文等非 Latin-1 字符的值转 UTF-8 字节映射（见 sanitizeHeaders）
   const rawHeaders = {};
   const src = payload.headers || {};
   for (const k of Object.keys(src)) {
