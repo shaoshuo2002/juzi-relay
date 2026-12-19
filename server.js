@@ -68,6 +68,37 @@ function requestOrigin(req) {
   return proto + "://" + host;
 }
 
+// 诊断日志：只记上游 host+path 和错误信息，不记 query/headers/body/token
+function targetLabel(target) {
+  try {
+    const u = new URL(target);
+    return u.host + u.pathname;
+  } catch (e) {
+    return "(bad url)";
+  }
+}
+
+function errLabel(e) {
+  if (!e) return "unknown error";
+  let s = (e.name || "Error") + ": " + (e.message || String(e));
+  const c = e.cause;
+  if (c) {
+    s += " cause=" + (c.code || c.name || "Error");
+    if (c.message && c.message !== e.message) s += " (" + c.message + ")";
+    if (c.errno !== undefined) s += " errno=" + c.errno;
+    if (c.syscall) s += " syscall=" + c.syscall;
+  }
+  return s;
+}
+
+function logUpstreamFail(kind, target, e) {
+  console.log("[juzi-relay] " + kind + " FAIL " + targetLabel(target) + " " + errLabel(e));
+}
+
+function logUpstreamOk(kind, target, status) {
+  console.log("[juzi-relay] " + kind + " OK " + targetLabel(target) + " upstream=" + status);
+}
+
 /* 分片代理（GET /seg/）：拉上游分片/密钥并纠正 Content-Type，支持 Range。 */
 async function segProxy(req, res, url) {
   if (url.searchParams.get("t") !== TOKEN) {
@@ -89,8 +120,10 @@ async function segProxy(req, res, url) {
   try {
     upstream = await fetch(target, { method: "GET", redirect: "follow", headers });
   } catch (e) {
+    logUpstreamFail("seg", target, e);
     return sendText(res, 502, "juzi-relay: upstream fetch failed");
   }
+  logUpstreamOk("seg", target, upstream.status);
 
   if (url.searchParams.get("m") === "probe") {
     try { if (upstream.body) await upstream.body.cancel(); } catch (e) {}
@@ -136,8 +169,10 @@ async function playlistProxy(req, res, url) {
       headers: { "User-Agent": UA },
     });
   } catch (e) {
+    logUpstreamFail("pl", target, e);
     return sendText(res, 502, "juzi-relay: upstream fetch failed");
   }
+  logUpstreamOk("pl", target, upstream.status);
   if (upstream.status !== 200) {
     return sendText(res, 502, "juzi-relay: upstream status " + upstream.status);
   }
@@ -234,6 +269,7 @@ async function apiRelay(req, res) {
   try {
     upstream = await fetch(target, init);
   } catch (e) {
+    logUpstreamFail("api", target, e);
     return sendJson(res, 200, {
       status: 502,
       error: "upstream fetch failed: " + (e && e.message ? e.message : String(e)),
@@ -241,6 +277,7 @@ async function apiRelay(req, res) {
     });
   }
 
+  logUpstreamOk("api", target, upstream.status);
   const buf = Buffer.from(await upstream.arrayBuffer());
   return sendJson(res, 200, {
     status: upstream.status,
